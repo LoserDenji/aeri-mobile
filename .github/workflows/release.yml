@@ -8,9 +8,9 @@ name: Release
 # Run by hand (workflow_dispatch), it does the same build and checks but only keeps
 # the APK as a workflow artifact: a dry run that creates no release and no attestation.
 #
-# The build needs the four signing secrets (see README.md) and fails without them:
-# it never falls back to the debug key. A tag also needs the lyrics proxy's key. Without
-# the Last.fm secrets it only warns.
+# TEST BRANCH ONLY (aeri-link-plays-test): no signing secrets required — the APK is
+# signed with the Android debug key so the Aeri Link changes can be tried out.
+# Never merge this into aeri-link-plays / main / a release tag.
 on:
   push:
     tags: ["v*.*.*"]
@@ -38,38 +38,7 @@ jobs:
       REF_TYPE: ${{ github.ref_type }}
       REF_NAME: ${{ github.ref_name }}
     steps:
-      # Before anything is built: stop if a signing secret is missing.
-      - name: Check the signing secrets exist
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          missing=0
-          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "::error::The repository secret ANDROID_$name is not set"
-              missing=1
-            fi
-          done
-          exit $missing
-
-      # A release without the key would lose its Better Lyrics once the lyrics proxy asks for one,
-      # so a tag stops here. A dry run only warns, and a fork builds without one.
-      - name: Check the lyrics key is set
-        if: github.repository == 'grapedjuice/aeri-mobile'
-        env:
-          LYRICS_PROXY_KEY: ${{ secrets.LYRICS_PROXY_KEY_ANDROID_STABLE }}
-        run: |
-          if [ -z "${LYRICS_PROXY_KEY//[[:space:]]/}" ]; then
-            if [ "$REF_TYPE" = tag ]; then
-              echo "::error::The repository secret LYRICS_PROXY_KEY_ANDROID_STABLE is not set"
-              exit 1
-            fi
-            echo "::warning::The repository secret LYRICS_PROXY_KEY_ANDROID_STABLE is not set: this build sends the lyrics proxy no key"
-          fi
-
+      # TEST BRANCH: the signing-secret and lyrics-key checks are removed on purpose.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -119,43 +88,12 @@ jobs:
       - name: Unit tests and lint
         run: ./gradlew :innertube:test :jam:test :link:test :cast:test testDebugUnitTest lintDebug
 
-      # The keystore lives in RUNNER_TEMP, outside the workspace. keystore.properties is
-      # git-ignored and is what the release build reads. Both are removed afterwards.
+      # TEST BRANCH: no keystore / REQUIRE_RELEASE_KEY, so app/build.gradle.kts falls
+      # back to the debug key (installable for testing, not for publishing).
       - name: Build the release APK
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          # Makes app/build.gradle.kts fail instead of falling back to the debug key.
-          REQUIRE_RELEASE_KEY: "true"
-          # These three go into the APK, masked. For this step alone, like the signing key.
-          YTM_LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          YTM_LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
-          LYRICS_PROXY_KEY: ${{ secrets.LYRICS_PROXY_KEY_ANDROID_STABLE }}
-        run: |
-          if [ -z "${YTM_LASTFM_API_KEY//[[:space:]]/}" ] || [ -z "${YTM_LASTFM_API_SECRET//[[:space:]]/}" ]; then
-            echo "::warning::The repository secret LASTFM_API_KEY or LASTFM_API_SECRET is not set: Last.fm is off in this build"
-          fi
-          for name in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            case "${!name}" in *$'\n'*|*$'\r'*) echo "::error::ANDROID_$name has a line break in it"; exit 1 ;; esac
-          done
-          # Backslashes are special in .properties files.
-          esc() { printf '%s' "${1//\\/\\\\}"; }
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          {
-            echo "storeFile=$RUNNER_TEMP/release.jks"
-            echo "storePassword=$(esc "$KEYSTORE_PASSWORD")"
-            echo "keyAlias=$(esc "$KEY_ALIAS")"
-            echo "keyPassword=$(esc "$KEY_PASSWORD")"
-          } > keystore.properties
-          ./gradlew assembleRelease
+        run: ./gradlew assembleRelease
 
-      - name: Remove the signing key
-        if: always()
-        run: rm -f keystore.properties "$RUNNER_TEMP/release.jks"
-
-      # The APK must verify, and must not carry the Android debug certificate.
+      # The APK must verify. TEST BRANCH: the debug certificate is expected here.
       - name: Name the APK, check its signature, write the checksum
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -166,10 +104,6 @@ jobs:
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           certs=$("$apksigner" verify --verbose --print-certs "${apks[0]}")
           echo "$certs"
-          if grep -q 'CN=Android Debug' <<< "$certs"; then
-            echo "::error::The APK is signed with the Android debug certificate"
-            exit 1
-          fi
           grep -q 'certificate DN' <<< "$certs" || { echo "::error::No signer found"; exit 1; }
           mkdir dist
           name="aeri-mobile-$VERSION-arm64-v8a.apk"
@@ -196,7 +130,8 @@ jobs:
   # Tags only. No secrets and no build here: it only attests and attaches the files
   # the build job made. The release is a draft; a person publishes it.
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # TEST BRANCH: never create/attach a GitHub release from a debug-signed build.
+    if: false
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
