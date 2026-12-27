@@ -103,7 +103,9 @@ class LinkKindsTest {
     // ------------------------------------------------------------------ plays
 
     private fun play(id: String = song, at: Long = 5, heard: Long = 100_000) = Play(
-        song = Track(id, "Song $id", artists = listOf(Link("Artist"), Link("Other", "UC2"))),
+        // The song's length in seconds, as one line of the log keeps it: reading one back
+        // knows no more than that.
+        song = Track(id, "Song $id", artists = listOf(Link("Artist"), Link("Other", "UC2")), duration = 200),
         startedMs = at,
         utcOffsetMin = 60,
         heardMs = heard,
